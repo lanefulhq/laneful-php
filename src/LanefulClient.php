@@ -10,36 +10,66 @@ use GuzzleHttp\RequestOptions;
 use Laneful\Exceptions\ApiException;
 use Laneful\Exceptions\HttpException;
 use Laneful\Exceptions\ValidationException;
+use Laneful\Models\ApiKey;
+use Laneful\Models\ApiKeyRequest;
 use Laneful\Models\CreateDomainRequest;
+use Laneful\Models\CreateLaneRequest;
+use Laneful\Models\CreateTrackRequest;
+use Laneful\Models\CreateWebhookResponse;
 use Laneful\Models\Domain;
 use Laneful\Models\Email;
+use Laneful\Models\EmailStats;
+use Laneful\Models\EmailUsage;
+use Laneful\Models\GooglePostmasterParams;
+use Laneful\Models\Lane;
+use Laneful\Models\ListBouncesParams;
+use Laneful\Models\ListBouncesResponse;
+use Laneful\Models\ListDomainFleetRadarParams;
+use Laneful\Models\ListDomainFleetRadarResponse;
 use Laneful\Models\ListDomainSpamRatioRadarParams;
 use Laneful\Models\ListDomainSpamRatioRadarResponse;
 use Laneful\Models\ListDomainsParams;
 use Laneful\Models\ListDomainsResponse;
+use Laneful\Models\ListGooglePostmasterComplianceReportsResponse;
+use Laneful\Models\ListGooglePostmasterDomainStatsResponse;
 use Laneful\Models\ListGooglePostmasterSpamReportsParams;
 use Laneful\Models\ListGooglePostmasterSpamReportsResponse;
+use Laneful\Models\ListLanesParams;
+use Laneful\Models\ListLanesResponse;
 use Laneful\Models\ListSndsReportsParams;
 use Laneful\Models\ListSndsReportsResponse;
+use Laneful\Models\ListTracksResponse;
 use Laneful\Models\ListUnsubscribeGroupsParams;
 use Laneful\Models\ListUnsubscribeGroupsResponse;
+use Laneful\Models\ListUnsubscribesParams;
+use Laneful\Models\ListUnsubscribesResponse;
+use Laneful\Models\ListWorkspacesParams;
+use Laneful\Models\ListWorkspacesResponse;
 use Laneful\Models\MailSettings;
+use Laneful\Models\PageParams;
+use Laneful\Models\QueueDepth;
 use Laneful\Models\SuccessResponse;
+use Laneful\Models\TimeSeriesParams;
+use Laneful\Models\Track;
 use Laneful\Models\UnsubscribeGroup;
 use Laneful\Models\UpdateDomainRequest;
+use Laneful\Models\UpdateTrackRequest;
+use Laneful\Models\WebhookConfig;
+use Laneful\Models\WebhookConfigRequest;
+use Laneful\Models\Workspace;
 use Psr\Http\Message\ResponseInterface;
 
 /**
  * Main client for communicating with the Laneful API.
  *
  * Email sending uses a send host (https://your-endpoint.send.laneful.net).
- * Domain, unsubscribe-group, and analytics endpoints use the organization
- * API host (https://api.laneful.net).
+ * Organization endpoints (workspaces, lanes, tracks, domains, webhooks, API keys,
+ * suppressions, usage, stats and analytics) use the organization API host (https://api.laneful.net).
  */
 final class LanefulClient
 {
     private const API_VERSION = 'v1';
-    private const VERSION = '1.2.1';
+    private const VERSION = '1.3.0';
     private const DEFAULT_TIMEOUT = 30;
 
     private HttpClient $httpClient;
@@ -75,6 +105,9 @@ final class LanefulClient
 
     /**
      * Send multiple emails.
+     *
+     * A 408 timeout means some of the emails may already have been accepted: retry with the same
+     * MailSettings idempotencyKey so they are not sent twice.
      *
      * @param Email[] $emails Array of emails to send
      * @return array<string, mixed> API response data
@@ -223,7 +256,10 @@ final class LanefulClient
     }
 
     /**
-     * Trigger DNS verification for a domain.
+     * Check the domain's DNS records now and return the domain with the result. Each DNS record
+     * in the response carries a status (verified, missing, invalid or multiple_records).
+     * Fails with a 400 when the domain is not in the workspace, a 429 when checks are rate
+     * limited, and a 503 when DNS lookups are unavailable (retry later).
      *
      * Uses the organization API host (https://api.laneful.net).
      */
@@ -291,6 +327,348 @@ final class LanefulClient
 
         return ListSndsReportsResponse::fromArray(
             $this->request('GET', '/analytics/microsoft-snds/reports', null, $query)
+        );
+    }
+
+    /**
+     * List the organization's workspaces.
+     */
+    public function listWorkspaces(?ListWorkspacesParams $params = null): ListWorkspacesResponse
+    {
+        return ListWorkspacesResponse::fromArray(
+            $this->request('GET', '/workspaces', null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * Create a workspace.
+     */
+    public function createWorkspace(string $name): Workspace
+    {
+        return Workspace::fromArray($this->request('POST', '/workspaces', ['name' => $name]));
+    }
+
+    /**
+     * Rename a workspace.
+     */
+    public function updateWorkspace(int $workspaceId, string $name): SuccessResponse
+    {
+        return SuccessResponse::fromArray(
+            $this->request('PUT', '/workspaces', ['workspace_id' => $workspaceId, 'name' => $name])
+        );
+    }
+
+    /**
+     * Delete a workspace.
+     */
+    public function deleteWorkspace(int $workspaceId): SuccessResponse
+    {
+        return SuccessResponse::fromArray($this->request('DELETE', "/workspaces/{$workspaceId}"));
+    }
+
+    /**
+     * List the organization's lanes.
+     */
+    public function listLanes(?ListLanesParams $params = null): ListLanesResponse
+    {
+        return ListLanesResponse::fromArray($this->request('GET', '/lanes', null, $params?->toQuery() ?? []));
+    }
+
+    /**
+     * Create an IP or relay lane and return its ID.
+     */
+    public function createLane(CreateLaneRequest $request): string
+    {
+        $data = $this->request('POST', '/lanes', $request->toArray());
+
+        return (string) ($data['lane_id'] ?? '');
+    }
+
+    /**
+     * Get a lane.
+     */
+    public function getLane(string $laneId): Lane
+    {
+        return Lane::fromArray($this->request('GET', '/lanes/' . rawurlencode($laneId)));
+    }
+
+    /**
+     * Delete a lane. Fails with a 400 while a track uses it.
+     */
+    public function deleteLane(string $laneId): SuccessResponse
+    {
+        return SuccessResponse::fromArray($this->request('DELETE', '/lanes/' . rawurlencode($laneId)));
+    }
+
+    /**
+     * List the organization's tracks.
+     */
+    public function listTracks(?PageParams $params = null): ListTracksResponse
+    {
+        return ListTracksResponse::fromArray($this->request('GET', '/tracks', null, $params?->toQuery() ?? []));
+    }
+
+    /**
+     * Create a track.
+     */
+    public function createTrack(CreateTrackRequest $request): Track
+    {
+        return Track::fromArray($this->request('POST', '/tracks', $request->toArray()));
+    }
+
+    /**
+     * Get a track.
+     */
+    public function getTrack(string $trackId): Track
+    {
+        return Track::fromArray($this->request('GET', '/tracks/' . rawurlencode($trackId)));
+    }
+
+    /**
+     * Update a track's title, tags or lanes.
+     */
+    public function updateTrack(string $trackId, UpdateTrackRequest $request): Track
+    {
+        return Track::fromArray($this->request('PATCH', '/tracks/' . rawurlencode($trackId), $request->toArray()));
+    }
+
+    /**
+     * Delete a track. Fails with a 400 while an API key or domain uses it.
+     */
+    public function deleteTrack(string $trackId): SuccessResponse
+    {
+        return SuccessResponse::fromArray($this->request('DELETE', '/tracks/' . rawurlencode($trackId)));
+    }
+
+    /**
+     * List the lanes of a track.
+     */
+    public function listTrackLanes(string $trackId, ?PageParams $params = null): ListLanesResponse
+    {
+        return ListLanesResponse::fromArray(
+            $this->request('GET', '/tracks/' . rawurlencode($trackId) . '/lanes', null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * Get how many emails the organization sent, per day or month.
+     */
+    public function getEmailUsage(?TimeSeriesParams $params = null): EmailUsage
+    {
+        return EmailUsage::fromArray($this->request('GET', '/usage/emails', null, $params?->toQuery() ?? []));
+    }
+
+    /**
+     * Get email event counts (deliveries, bounces, opens, ...), per day or month.
+     */
+    public function getEmailStats(?TimeSeriesParams $params = null): EmailStats
+    {
+        return EmailStats::fromArray($this->request('GET', '/stats/emails', null, $params?->toQuery() ?? []));
+    }
+
+    /**
+     * List a workspace's webhooks.
+     *
+     * @return WebhookConfig[]
+     */
+    public function listWebhooks(int $workspaceId): array
+    {
+        $data = $this->request('GET', "/workspaces/{$workspaceId}/webhooks");
+
+        return array_map(
+            static fn(array $item) => WebhookConfig::fromArray($item),
+            is_array($data['webhooks'] ?? null) ? $data['webhooks'] : []
+        );
+    }
+
+    /**
+     * Create a webhook (at most 5 per workspace). The response carries its signing secret.
+     */
+    public function createWebhook(int $workspaceId, WebhookConfigRequest $request): CreateWebhookResponse
+    {
+        return CreateWebhookResponse::fromArray(
+            $this->request('POST', "/workspaces/{$workspaceId}/webhooks", $request->toArray())
+        );
+    }
+
+    /**
+     * Get a webhook.
+     */
+    public function getWebhook(int $workspaceId, int $webhookId): WebhookConfig
+    {
+        return WebhookConfig::fromArray($this->request('GET', "/workspaces/{$workspaceId}/webhooks/{$webhookId}"));
+    }
+
+    /**
+     * Replace a webhook's settings. A null batchMode or transformationType resets it to its default.
+     */
+    public function updateWebhook(int $workspaceId, int $webhookId, WebhookConfigRequest $request): WebhookConfig
+    {
+        return WebhookConfig::fromArray(
+            $this->request('PATCH', "/workspaces/{$workspaceId}/webhooks/{$webhookId}", $request->toArray())
+        );
+    }
+
+    /**
+     * Delete a webhook.
+     */
+    public function deleteWebhook(int $workspaceId, int $webhookId): SuccessResponse
+    {
+        return SuccessResponse::fromArray(
+            $this->request('DELETE', "/workspaces/{$workspaceId}/webhooks/{$webhookId}")
+        );
+    }
+
+    /**
+     * Get the secret used to sign a webhook's payloads, for WebhookVerifier.
+     */
+    public function getWebhookSecret(int $workspaceId, int $webhookId): string
+    {
+        $data = $this->request('GET', "/workspaces/{$workspaceId}/webhooks/{$webhookId}/secret");
+
+        return (string) ($data['signing_secret'] ?? '');
+    }
+
+    /**
+     * List a workspace's bounces and spam complaints.
+     */
+    public function listBounces(int $workspaceId, ?ListBouncesParams $params = null): ListBouncesResponse
+    {
+        return ListBouncesResponse::fromArray(
+            $this->request('GET', "/workspaces/{$workspaceId}/bounces", null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * Remove addresses from a workspace's bounce list so they can be sent to again.
+     *
+     * @param string[] $emails
+     */
+    public function deleteBounces(int $workspaceId, array $emails): SuccessResponse
+    {
+        return SuccessResponse::fromArray(
+            $this->request('DELETE', "/workspaces/{$workspaceId}/bounces", ['emails' => array_values($emails)])
+        );
+    }
+
+    /**
+     * List a workspace's unsubscribed addresses.
+     */
+    public function listUnsubscribes(int $workspaceId, ?ListUnsubscribesParams $params = null): ListUnsubscribesResponse
+    {
+        return ListUnsubscribesResponse::fromArray(
+            $this->request('GET', "/workspaces/{$workspaceId}/unsubscribes", null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * Resubscribe addresses in a workspace.
+     *
+     * @param string[] $emails
+     */
+    public function deleteUnsubscribes(int $workspaceId, array $emails): SuccessResponse
+    {
+        return SuccessResponse::fromArray(
+            $this->request('DELETE', "/workspaces/{$workspaceId}/unsubscribes", ['emails' => array_values($emails)])
+        );
+    }
+
+    /**
+     * List a workspace's API keys. Their secrets are not returned.
+     *
+     * @return ApiKey[]
+     */
+    public function listApiKeys(int $workspaceId): array
+    {
+        $data = $this->request('GET', "/workspaces/{$workspaceId}/api_keys");
+
+        return array_map(
+            static fn(array $item) => ApiKey::fromArray($item),
+            is_array($data['api_keys'] ?? null) ? $data['api_keys'] : []
+        );
+    }
+
+    /**
+     * Create an API key. The returned key's $key is the secret, which is only returned here.
+     */
+    public function createApiKey(int $workspaceId, ApiKeyRequest $request): ApiKey
+    {
+        return ApiKey::fromArray($this->request('POST', "/workspaces/{$workspaceId}/api_keys", $request->toArray()));
+    }
+
+    /**
+     * Get an API key.
+     */
+    public function getApiKey(int $workspaceId, string $apiKeyId): ApiKey
+    {
+        return ApiKey::fromArray(
+            $this->request('GET', "/workspaces/{$workspaceId}/api_keys/" . rawurlencode($apiKeyId))
+        );
+    }
+
+    /**
+     * Update an API key's name, track or allowed IPs.
+     */
+    public function updateApiKey(int $workspaceId, string $apiKeyId, ApiKeyRequest $request): ApiKey
+    {
+        return ApiKey::fromArray(
+            $this->request(
+                'PATCH',
+                "/workspaces/{$workspaceId}/api_keys/" . rawurlencode($apiKeyId),
+                $request->toArray()
+            )
+        );
+    }
+
+    /**
+     * Delete an API key.
+     */
+    public function deleteApiKey(int $workspaceId, string $apiKeyId): SuccessResponse
+    {
+        return SuccessResponse::fromArray(
+            $this->request('DELETE', "/workspaces/{$workspaceId}/api_keys/" . rawurlencode($apiKeyId))
+        );
+    }
+
+    /**
+     * List the deliverability health of every sending domain, worst first.
+     */
+    public function listDomainFleetRadar(?ListDomainFleetRadarParams $params = null): ListDomainFleetRadarResponse
+    {
+        return ListDomainFleetRadarResponse::fromArray(
+            $this->request('GET', '/analytics/radar/domain-fleet', null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * Get the mail queued for delivery per track and mailbox provider (enterprise only).
+     */
+    public function getQueueDepth(?string $trackId = null): QueueDepth
+    {
+        return QueueDepth::fromArray(
+            $this->request('GET', '/analytics/queue-depth', null, ['track_id' => $trackId])
+        );
+    }
+
+    /**
+     * List daily Google Postmaster Tools stats per domain.
+     */
+    public function listGooglePostmasterDomainStats(
+        ?GooglePostmasterParams $params = null
+    ): ListGooglePostmasterDomainStatsResponse {
+        return ListGooglePostmasterDomainStatsResponse::fromArray(
+            $this->request('GET', '/analytics/google-postmaster/domain-stats', null, $params?->toQuery() ?? [])
+        );
+    }
+
+    /**
+     * List Google's verdicts on the Gmail bulk-sender requirements per domain.
+     */
+    public function listGooglePostmasterComplianceReports(
+        ?GooglePostmasterParams $params = null
+    ): ListGooglePostmasterComplianceReportsResponse {
+        return ListGooglePostmasterComplianceReportsResponse::fromArray(
+            $this->request('GET', '/analytics/google-postmaster/compliance-reports', null, $params?->toQuery() ?? [])
         );
     }
 
@@ -424,6 +802,10 @@ final class LanefulClient
                 "API endpoint not found (404). Check your base URL. Requested: {$url}",
                 $statusCode
             );
+        }
+
+        if ($body === '' && $statusCode >= 200 && $statusCode < 300) {
+            return [];
         }
 
         // Try to decode JSON response

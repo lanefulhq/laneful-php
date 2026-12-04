@@ -236,6 +236,9 @@ $response = $client->sendEmail(
 // $response['message_ids'] is present when returnMessageIds is true
 ```
 
+Set `skipSuppressions` to send even to addresses on the workspace's bounce and unsubscribe suppression lists, for senders that keep their own suppression list. Sandbox mode skips validation of the emails and the API key, and returning message IDs needs exactly one recipient per email. A send that fails with HTTP 408 may already have been partly accepted: retry it with the same idempotency key.
+
+
 ### Duplicate send protection
 
 Pass an idempotency key (1 to 36 bytes) and reuse it when you retry a send, for example after a timeout. The client does not retry on its own.
@@ -352,3 +355,47 @@ $postmaster = $client->listGooglePostmasterSpamReports(
 
 $snds = $client->listSndsReports(new ListSndsReportsParams(ip: '203.0.113.5'));
 ```
+
+### Workspaces, lanes, tracks, webhooks, suppressions and API keys
+
+The client covers the whole Organization API. Lanes are sending paths (a dedicated IP or your own SMTP relay), tracks group lanes, and an API key sends through a track. Webhooks are limited to 5 per workspace; creating one returns its signing secret, and updating one replaces it whole, so a batch mode or transformation type you leave out resets to `false` and `laneful`. A new API key's secret is only returned when it is created. For a relay lane, TLS on means TLS from the start of the connection (implicit TLS, usually port 465); leave it off for STARTTLS (usually port 587).
+
+```php
+use Laneful\Models\ApiKeyRequest;
+use Laneful\Models\CreateLaneRequest;
+use Laneful\Models\CreateTrackRequest;
+use Laneful\Models\GooglePostmasterParams;
+use Laneful\Models\RelayLane;
+use Laneful\Models\TimeSeriesParams;
+use Laneful\Models\WebhookConfigRequest;
+
+$ws = $client->createWorkspace('Marketing');
+
+$laneId = $client->createLane(CreateLaneRequest::relay(
+    'Relay',
+    new RelayLane(hostname: 'smtp.example.com', username: 'user', port: 465, useTls: true, password: 'secret')
+));
+$track = $client->createTrack(new CreateTrackRequest('Transactional', [$laneId]));
+
+$hook = $client->createWebhook($ws->workspaceId, new WebhookConfigRequest(
+    'https://example.com/hooks/laneful',
+    ['bounce', 'drop']
+));
+echo $hook->signingSecret; // verify payloads with it
+
+$key = $client->createApiKey($ws->workspaceId, new ApiKeyRequest(name: 'Backend', trackId: $track->trackId));
+echo $key->key; // only returned now
+
+$client->deleteBounces($ws->workspaceId, ['user@example.com']);
+$client->deleteUnsubscribes($ws->workspaceId, ['user@example.com']);
+
+$stats = $client->getEmailStats(new TimeSeriesParams(granularity: 'day'));
+$fleet = $client->listDomainFleetRadar();
+$depth = $client->getQueueDepth();
+$reports = $client->listGooglePostmasterComplianceReports(new GooglePostmasterParams(latestOnly: true));
+```
+
+`ApiException::getStatusCode()` returns the HTTP status of a failed call.
+
+Email stats count events on the UTC day they happened, so a day can show more deliveries than sends. The domain fleet radar ranks every sending domain by deliverability health (worst first), and queue depth (enterprise only) shows mail waiting for delivery per track and mailbox provider. `verifyDomain` now returns each required DNS record with its status (`verified`, `missing`, `invalid` or `multiple_records`); it fails with 429 when checks are rate limited and 503 when DNS lookups are unavailable, so retry those later.
+
