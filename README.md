@@ -10,6 +10,35 @@ composer require lanefulhq/laneful-php
 
 **Requirements:** PHP 8.1+
 
+## Two clients
+
+Laneful has two APIs on different hosts, and each takes its own kind of API key, so the SDK has two clients:
+
+| Client | Host | API key type | Use it for |
+| --- | --- | --- | --- |
+| `LanefulClient` | your account's sending host, e.g. `https://your-endpoint.send.laneful.net` | `send_only` or `full_access` | sending email |
+| `LanefulOrgClient` | `https://api.laneful.net` | `api_only` or `full_access` | workspaces, lanes, tracks, domains, unsubscribe groups, webhooks, suppressions, API keys, usage and analytics |
+
+Only a `full_access` key works with both. An organization API key scoped to one workspace can only call that
+workspace's endpoints; the organization-wide ones (workspaces, lanes, tracks, usage and analytics) need a key for
+the whole organization.
+
+```php
+use Laneful\LanefulClient;
+use Laneful\LanefulOrgClient;
+
+$client = new LanefulClient($sendingBaseUrl, $sendKey);
+$org = new LanefulOrgClient($orgKey); // https://api.laneful.net
+```
+
+`LanefulOrgClient` also takes `httpClient`, `timeout` and `baseUrl` (to point it at another host, such as a test server).
+
+### Upgrading from 1.x
+
+2.0 moves every organization method (domains, unsubscribe groups, analytics and the rest) from `LanefulClient` to
+`LanefulOrgClient`. Sending is unchanged. Replace
+`new LanefulClient(baseUrl: 'https://api.laneful.net', authToken: $key)` with `new LanefulOrgClient($key)`.
+
 ## Quick Start
 
 ```php
@@ -292,13 +321,13 @@ $email = new Email(
 
 ## Domain, unsubscribe groups, and analytics
 
-These endpoints live on the organization API host. Point the client at it:
+These endpoints are on `LanefulOrgClient`, which calls the organization API host with an `api_only` or
+`full_access` key:
 
 ```php
-$client = new LanefulClient(
-    baseUrl: 'https://api.laneful.net',
-    authToken: 'your-auth-token'
-);
+use Laneful\LanefulOrgClient;
+
+$org = new LanefulOrgClient('your-org-api-key');
 ```
 
 ### Unsubscribe groups
@@ -306,9 +335,9 @@ $client = new LanefulClient(
 ```php
 use Laneful\Models\ListUnsubscribeGroupsParams;
 
-$groups = $client->listUnsubscribeGroups(42, new ListUnsubscribeGroupsParams(limit: 50));
-$created = $client->createUnsubscribeGroup(42, 'Newsletters');
-$updated = $client->updateUnsubscribeGroup(42, $created->unsubscribeGroupId, 'Weekly Newsletters');
+$groups = $org->listUnsubscribeGroups(42, new ListUnsubscribeGroupsParams(limit: 50));
+$created = $org->createUnsubscribeGroup(42, 'Newsletters');
+$updated = $org->updateUnsubscribeGroup(42, $created->unsubscribeGroupId, 'Weekly Newsletters');
 ```
 
 ### Domains
@@ -318,21 +347,21 @@ use Laneful\Models\CreateDomainRequest;
 use Laneful\Models\ListDomainsParams;
 use Laneful\Models\UpdateDomainRequest;
 
-$list = $client->listDomains(42, new ListDomainsParams(limit: 50));
-$domain = $client->createDomain(42, new CreateDomainRequest(
+$list = $org->listDomains(42, new ListDomainsParams(limit: 50));
+$domain = $org->createDomain(42, new CreateDomainRequest(
     domain: 'mydomain.com',
     tracking: 'tracking',
     returnPath: 'return-path'
 ));
-$domain = $client->getDomain(42, 'mydomain.com');
-$domain = $client->verifyDomain(42, 'mydomain.com');
+$domain = $org->getDomain(42, 'mydomain.com');
+$domain = $org->verifyDomain(42, 'mydomain.com');
 
 // Set the email track; pass '' to clear it, or omit emailTrackId to leave it unchanged
-$domain = $client->updateDomain(42, 'mydomain.com', new UpdateDomainRequest(
+$domain = $org->updateDomain(42, 'mydomain.com', new UpdateDomainRequest(
     emailTrackId: 'e59f0a35-05bc-4516-b585-c06f69c3e67e'
 ));
 
-$client->deleteDomain(42, 'mydomain.com');
+$org->deleteDomain(42, 'mydomain.com');
 ```
 
 ### Deliverability analytics
@@ -342,23 +371,23 @@ use Laneful\Models\ListDomainSpamRatioRadarParams;
 use Laneful\Models\ListGooglePostmasterSpamReportsParams;
 use Laneful\Models\ListSndsReportsParams;
 
-$radar = $client->listDomainSpamRatioRadar(new ListDomainSpamRatioRadarParams(
+$radar = $org->listDomainSpamRatioRadar(new ListDomainSpamRatioRadarParams(
     workspaceIds: [1, 2],
     domain: 'example.com',
     startDate: '2026-09-01',
     endDate: '2026-09-08'
 ));
 
-$postmaster = $client->listGooglePostmasterSpamReports(
+$postmaster = $org->listGooglePostmasterSpamReports(
     new ListGooglePostmasterSpamReportsParams(domain: 'example.com')
 );
 
-$snds = $client->listSndsReports(new ListSndsReportsParams(ip: '203.0.113.5'));
+$snds = $org->listSndsReports(new ListSndsReportsParams(ip: '203.0.113.5'));
 ```
 
 ### Workspaces, lanes, tracks, webhooks, suppressions and API keys
 
-The client covers the whole Organization API. Lanes are sending paths (a dedicated IP or your own SMTP relay), tracks group lanes, and an API key sends through a track. Webhooks are limited to 5 per workspace; creating one returns its signing secret, and updating one replaces it whole, so a batch mode or transformation type you leave out resets to `false` and `laneful`. A new API key's secret is only returned when it is created. For a relay lane, TLS on means TLS from the start of the connection (implicit TLS, usually port 465); leave it off for STARTTLS (usually port 587).
+`LanefulOrgClient` covers the whole Organization API. Lanes are sending paths (a dedicated IP or your own SMTP relay), tracks group lanes, and an API key sends through a track. Webhooks are limited to 5 per workspace; creating one returns its signing secret, and updating one replaces it whole, so a batch mode or transformation type you leave out resets to `false` and `laneful`. A new API key's secret is only returned when it is created. For a relay lane, TLS on means TLS from the start of the connection (implicit TLS, usually port 465); leave it off for STARTTLS (usually port 587).
 
 ```php
 use Laneful\Models\ApiKeyRequest;
@@ -369,30 +398,30 @@ use Laneful\Models\RelayLane;
 use Laneful\Models\TimeSeriesParams;
 use Laneful\Models\WebhookConfigRequest;
 
-$ws = $client->createWorkspace('Marketing');
+$ws = $org->createWorkspace('Marketing');
 
-$laneId = $client->createLane(CreateLaneRequest::relay(
+$laneId = $org->createLane(CreateLaneRequest::relay(
     'Relay',
     new RelayLane(hostname: 'smtp.example.com', username: 'user', port: 465, useTls: true, password: 'secret')
 ));
-$track = $client->createTrack(new CreateTrackRequest('Transactional', [$laneId]));
+$track = $org->createTrack(new CreateTrackRequest('Transactional', [$laneId]));
 
-$hook = $client->createWebhook($ws->workspaceId, new WebhookConfigRequest(
+$hook = $org->createWebhook($ws->workspaceId, new WebhookConfigRequest(
     'https://example.com/hooks/laneful',
     ['bounce', 'drop']
 ));
 echo $hook->signingSecret; // verify payloads with it
 
-$key = $client->createApiKey($ws->workspaceId, new ApiKeyRequest(name: 'Backend', trackId: $track->trackId));
+$key = $org->createApiKey($ws->workspaceId, new ApiKeyRequest(name: 'Backend', trackId: $track->trackId));
 echo $key->key; // only returned now
 
-$client->deleteBounces($ws->workspaceId, ['user@example.com']);
-$client->deleteUnsubscribes($ws->workspaceId, ['user@example.com']);
+$org->deleteBounces($ws->workspaceId, ['user@example.com']);
+$org->deleteUnsubscribes($ws->workspaceId, ['user@example.com']);
 
-$stats = $client->getEmailStats(new TimeSeriesParams(granularity: 'day'));
-$fleet = $client->listDomainFleetRadar();
-$depth = $client->getQueueDepth();
-$reports = $client->listGooglePostmasterComplianceReports(new GooglePostmasterParams(latestOnly: true));
+$stats = $org->getEmailStats(new TimeSeriesParams(granularity: 'day'));
+$fleet = $org->listDomainFleetRadar();
+$depth = $org->getQueueDepth();
+$reports = $org->listGooglePostmasterComplianceReports(new GooglePostmasterParams(latestOnly: true));
 ```
 
 `ApiException::getStatusCode()` returns the HTTP status of a failed call.
