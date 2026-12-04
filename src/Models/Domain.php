@@ -11,6 +11,9 @@ use JsonSerializable;
  */
 final class Domain implements JsonSerializable
 {
+    /**
+     * @param DnsRecord[] $dnsRecords DNS records the domain needs; verifyDomain also sets each status
+     */
     public function __construct(
         public readonly string $domain,
         public readonly string $tracking = '',
@@ -22,7 +25,8 @@ final class Domain implements JsonSerializable
         public readonly bool $dkim2Verified = false,
         public readonly bool $dmarcVerified = false,
         public readonly bool $requireTls = false,
-        public readonly string $emailTrackId = ''
+        public readonly string $emailTrackId = '',
+        public readonly array $dnsRecords = []
     ) {
     }
 
@@ -42,16 +46,20 @@ final class Domain implements JsonSerializable
             dkim2Verified: (bool) ($data['dkim2_verified'] ?? false),
             dmarcVerified: (bool) ($data['dmarc_verified'] ?? false),
             requireTls: (bool) ($data['require_tls'] ?? false),
-            emailTrackId: $data['email_track_id'] ?? ''
+            emailTrackId: $data['email_track_id'] ?? '',
+            dnsRecords: array_map(
+                static fn(array $record) => DnsRecord::fromArray($record),
+                is_array($data['dns_records'] ?? null) ? $data['dns_records'] : []
+            )
         );
     }
 
     /**
-     * @return array<string, bool|string>
+     * @return array<string, mixed>
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'domain' => $this->domain,
             'tracking' => $this->tracking,
             'return_path' => $this->returnPath,
@@ -64,10 +72,16 @@ final class Domain implements JsonSerializable
             'require_tls' => $this->requireTls,
             'email_track_id' => $this->emailTrackId,
         ];
+
+        if ($this->dnsRecords !== []) {
+            $data['dns_records'] = array_map(static fn(DnsRecord $record) => $record->toArray(), $this->dnsRecords);
+        }
+
+        return $data;
     }
 
     /**
-     * @return array<string, bool|string>
+     * @return array<string, mixed>
      */
     public function jsonSerialize(): array
     {
