@@ -283,6 +283,38 @@ final class OrgApiTest extends TestCase
         }
     }
 
+    /**
+     * @return array<string, array{int, array<string, mixed>, string}>
+     */
+    public static function errorBodies(): array
+    {
+        return [
+            'validation message' => [400, ['message' => 'request body has an error'], 'request body has an error'],
+            'lane error code and message' => [
+                400,
+                ['error' => 'relay_auth_failed', 'message' => 'SMTP authentication failed'],
+                'relay_auth_failed: SMTP authentication failed',
+            ],
+            'not found' => [404, ['code' => 404, 'error' => 'Workspace not found'], 'Workspace not found'],
+        ];
+    }
+
+    /**
+     * @dataProvider errorBodies
+     * @param array<string, mixed> $body
+     */
+    public function testErrorBodies(int $status, array $body, string $expected): void
+    {
+        $client = $this->client($body, $status);
+        try {
+            $client->deleteWorkspace(9);
+            $this->fail('expected ApiException');
+        } catch (ApiException $e) {
+            $this->assertSame($status, $e->getStatusCode());
+            $this->assertSame($expected, $e->getErrorMessage());
+        }
+    }
+
     public function testOrgClientDefaultsToOrgHost(): void
     {
         $client = $this->client(['workspaces' => []]);

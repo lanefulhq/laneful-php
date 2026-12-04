@@ -164,12 +164,15 @@ abstract class ApiClient
         $statusCode = $response->getStatusCode();
         $body = $response->getBody()->getContents();
 
-        // Handle 404 specifically as it likely means wrong URL
+        // A 404 without an API error body likely means a wrong base URL
         if ($statusCode === 404) {
-            throw new HttpException(
-                "API endpoint not found (404). Check your base URL. Requested: {$url}",
-                $statusCode
-            );
+            $notFound = json_decode($body, true);
+            if (self::apiErrorMessage(is_array($notFound) ? $notFound : null) === null) {
+                throw new HttpException(
+                    "API endpoint not found (404). Check your base URL. Requested: {$url}",
+                    $statusCode
+                );
+            }
         }
 
         if ($body === '' && $statusCode >= 200 && $statusCode < 300) {
@@ -194,11 +197,32 @@ abstract class ApiClient
         }
 
         // Handle API errors
-        $errorMessage = $data['error'] ?? 'Unknown API error';
+        $errorMessage = self::apiErrorMessage(is_array($data) ? $data : null) ?? 'Unknown API error';
         throw new ApiException(
             "API request failed to {$url}",
             $statusCode,
             $errorMessage
         );
+    }
+
+    /**
+     * Read the message of an error body. Most errors are {"error": "..."}; request-validation
+     * errors and unknown routes on the organization API are {"message": "..."}; a failed lane
+     * creation has both, an error code and a message.
+     *
+     * @param array<mixed>|null $data
+     */
+    private static function apiErrorMessage(?array $data): ?string
+    {
+        if ($data === null) {
+            return null;
+        }
+        $error = is_string($data['error'] ?? null) && $data['error'] !== '' ? $data['error'] : null;
+        $message = is_string($data['message'] ?? null) && $data['message'] !== '' ? $data['message'] : null;
+        if ($error !== null && $message !== null && $error !== $message) {
+            return "{$error}: {$message}";
+        }
+
+        return $error ?? $message;
     }
 }
