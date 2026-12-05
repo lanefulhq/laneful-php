@@ -4,28 +4,28 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use Laneful\LanefulClient;
+use Laneful\LanefulOrgClient;
 use Laneful\Models\ListUnsubscribeGroupsParams;
 
-$client = new LanefulClient(
-    baseUrl: getenv('LANEFUL_BASE_URL') ?: 'https://api.laneful.net',
-    authToken: getenv('LANEFUL_AUTH_TOKEN') ?: 'your-auth-token-here'
+$org = new LanefulOrgClient(
+    authToken: getenv('LANEFUL_ORG_AUTH_TOKEN') ?: 'your-org-api-key-here',
+    baseUrl: getenv('LANEFUL_ORG_BASE_URL') ?: LanefulOrgClient::DEFAULT_BASE_URL
 );
 
 $workspaceId = (int) (getenv('LANEFUL_WORKSPACE_ID') ?: 1);
 
 try {
-    $created = $client->createUnsubscribeGroup($workspaceId, 'Newsletters');
+    $created = $org->createUnsubscribeGroup($workspaceId, 'Newsletters');
     echo "Created group {$created->unsubscribeGroupId}: {$created->name}\n";
 
-    $updated = $client->updateUnsubscribeGroup(
+    $updated = $org->updateUnsubscribeGroup(
         $workspaceId,
         $created->unsubscribeGroupId,
         'Weekly Newsletters'
     );
     echo "Updated name: {$updated->name}\n";
 
-    $list = $client->listUnsubscribeGroups(
+    $list = $org->listUnsubscribeGroups(
         $workspaceId,
         new ListUnsubscribeGroupsParams(limit: 50)
     );

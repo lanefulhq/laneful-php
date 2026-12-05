@@ -11,6 +11,7 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Laneful\Exceptions\ApiException;
 use Laneful\LanefulClient;
+use Laneful\LanefulOrgClient;
 use Laneful\Models\ApiKeyRequest;
 use Laneful\Models\CreateLaneRequest;
 use Laneful\Models\CreateTrackRequest;
@@ -32,7 +33,9 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 
 /**
+ * @covers \Laneful\ApiClient
  * @covers \Laneful\LanefulClient
+ * @covers \Laneful\LanefulOrgClient
  */
 final class OrgApiTest extends TestCase
 {
@@ -42,7 +45,7 @@ final class OrgApiTest extends TestCase
     /**
      * @param array<string, mixed>|string $body
      */
-    private function client(array|string $body, int $status = 200): LanefulClient
+    private function client(array|string $body, int $status = 200): LanefulOrgClient
     {
         $this->history = [];
         $mock = new MockHandler([
@@ -51,7 +54,7 @@ final class OrgApiTest extends TestCase
         $stack = HandlerStack::create($mock);
         $stack->push(Middleware::history($this->history));
 
-        return new LanefulClient('https://api.laneful.net', 'token', new HttpClient(['handler' => $stack, 'http_errors' => false]));
+        return new LanefulOrgClient('token', new HttpClient(['handler' => $stack, 'http_errors' => false]));
     }
 
     private function request(): RequestInterface
@@ -278,6 +281,52 @@ final class OrgApiTest extends TestCase
             $this->assertSame(503, $e->getStatusCode());
             $this->assertSame('DNS lookups unavailable', $e->getErrorMessage());
         }
+    }
+
+    /**
+     * @return array<string, array{int, array<string, mixed>, string}>
+     */
+    public static function errorBodies(): array
+    {
+        return [
+            'validation message' => [400, ['message' => 'request body has an error'], 'request body has an error'],
+            'lane error code and message' => [
+                400,
+                ['error' => 'relay_auth_failed', 'message' => 'SMTP authentication failed'],
+                'relay_auth_failed: SMTP authentication failed',
+            ],
+            'not found' => [404, ['code' => 404, 'error' => 'Workspace not found'], 'Workspace not found'],
+        ];
+    }
+
+    /**
+     * @dataProvider errorBodies
+     * @param array<string, mixed> $body
+     */
+    public function testErrorBodies(int $status, array $body, string $expected): void
+    {
+        $client = $this->client($body, $status);
+        try {
+            $client->deleteWorkspace(9);
+            $this->fail('expected ApiException');
+        } catch (ApiException $e) {
+            $this->assertSame($status, $e->getStatusCode());
+            $this->assertSame($expected, $e->getErrorMessage());
+        }
+    }
+
+    public function testOrgClientDefaultsToOrgHost(): void
+    {
+        $client = $this->client(['workspaces' => []]);
+        $client->listWorkspaces();
+        $this->assertSame('https://api.laneful.net/v1/workspaces', (string) $this->request()->getUri());
+        $this->assertSame('https://api.laneful.net', LanefulOrgClient::DEFAULT_BASE_URL);
+    }
+
+    public function testClientsKeepTheirOwnMethods(): void
+    {
+        $this->assertFalse(method_exists(LanefulClient::class, 'listDomains'));
+        $this->assertFalse(method_exists(LanefulOrgClient::class, 'sendEmail'));
     }
 
     public function testSkipSuppressionsAndDropReason(): void

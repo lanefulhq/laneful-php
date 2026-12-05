@@ -12,6 +12,7 @@ use Laneful\Exceptions\ApiException;
 use Laneful\Exceptions\HttpException;
 use Laneful\Exceptions\ValidationException;
 use Laneful\LanefulClient;
+use Laneful\LanefulOrgClient;
 use Laneful\Models\Address;
 use Laneful\Models\CreateDomainRequest;
 use Laneful\Models\Email;
@@ -26,12 +27,15 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 
 /**
+ * @covers \Laneful\ApiClient
  * @covers \Laneful\LanefulClient
+ * @covers \Laneful\LanefulOrgClient
  */
 class LanefulClientTest extends TestCase
 {
     private HttpClient&MockObject $httpClient;
     private LanefulClient $client;
+    private LanefulOrgClient $org;
 
     protected function setUp(): void
     {
@@ -41,6 +45,7 @@ class LanefulClientTest extends TestCase
             'test-token',
             $this->httpClient
         );
+        $this->org = new LanefulOrgClient('test-token', $this->httpClient, baseUrl: 'https://api.example.com');
     }
 
     public function testConstructorValidatesBaseUrl(): void
@@ -379,7 +384,7 @@ class LanefulClientTest extends TestCase
                         ],
                         $options['json']['mail_settings']
                     );
-                    $this->assertSame('laneful-php/1.3.0', $options['headers']['User-Agent']);
+                    $this->assertSame('laneful-php/2.0.0', $options['headers']['User-Agent']);
 
                     return true;
                 })
@@ -446,7 +451,7 @@ class LanefulClientTest extends TestCase
             )
             ->willReturn(new Response(200, [], $body));
 
-        $result = $this->client->listUnsubscribeGroups(
+        $result = $this->org->listUnsubscribeGroups(
             42,
             new ListUnsubscribeGroupsParams(limit: 10, search: 'news')
         );
@@ -494,10 +499,10 @@ class LanefulClientTest extends TestCase
                 ]));
             });
 
-        $created = $this->client->createUnsubscribeGroup(42, 'Newsletters');
+        $created = $this->org->createUnsubscribeGroup(42, 'Newsletters');
         $this->assertSame(9, $created->unsubscribeGroupId);
 
-        $updated = $this->client->updateUnsubscribeGroup(42, 9, 'Promos');
+        $updated = $this->org->updateUnsubscribeGroup(42, 9, 'Promos');
         $this->assertSame('Promos', $updated->name);
     }
 
@@ -534,26 +539,26 @@ class LanefulClientTest extends TestCase
                 };
             });
 
-        $list = $this->client->listDomains(42, new ListDomainsParams(filterDomain: 'example.com'));
+        $list = $this->org->listDomains(42, new ListDomainsParams(filterDomain: 'example.com'));
         $this->assertSame('example.com', $list->domains[0]->domain);
 
-        $got = $this->client->getDomain(42, 'example.com');
+        $got = $this->org->getDomain(42, 'example.com');
         $this->assertTrue($got->dmarcVerified);
 
-        $created = $this->client->createDomain(42, new CreateDomainRequest(
+        $created = $this->org->createDomain(42, new CreateDomainRequest(
             domain: 'example.com',
             tracking: 'track',
             returnPath: 'bounce'
         ));
         $this->assertSame('example.com', $created->domain);
 
-        $updated = $this->client->updateDomain(42, 'example.com', new UpdateDomainRequest('track-1'));
+        $updated = $this->org->updateDomain(42, 'example.com', new UpdateDomainRequest('track-1'));
         $this->assertSame('track-1', $updated->emailTrackId);
 
-        $verified = $this->client->verifyDomain(42, 'example.com');
+        $verified = $this->org->verifyDomain(42, 'example.com');
         $this->assertTrue($verified->verified);
 
-        $deleted = $this->client->deleteDomain(42, 'example.com');
+        $deleted = $this->org->deleteDomain(42, 'example.com');
         $this->assertSame('deleted', $deleted->message);
     }
 
@@ -614,15 +619,15 @@ class LanefulClientTest extends TestCase
                 ]));
             });
 
-        $radar = $this->client->listDomainSpamRatioRadar(
+        $radar = $this->org->listDomainSpamRatioRadar(
             new ListDomainSpamRatioRadarParams(workspaceIds: [1, 2])
         );
         $this->assertSame('Gmail', $radar->radar[0]->esp);
 
-        $postmaster = $this->client->listGooglePostmasterSpamReports();
+        $postmaster = $this->org->listGooglePostmasterSpamReports();
         $this->assertSame('example.com', $postmaster->spamReports[0]->domain);
 
-        $snds = $this->client->listSndsReports(new ListSndsReportsParams(ip: '203.0.113.5'));
+        $snds = $this->org->listSndsReports(new ListSndsReportsParams(ip: '203.0.113.5'));
         $this->assertSame('GREEN', $snds->sndsReports[0]->filterResult);
     }
 }
